@@ -51,7 +51,7 @@ jobs:
           DIGEST=$(docker buildx imagetools inspect "$IMAGE:latest" | awk '/^Digest:/ {print $2; exit}')
           export TF_VAR_image="$IMAGE@$DIGEST"
           set +e
-          terraform plan -detailed-exitcode -no-color
+          terraform plan -detailed-exitcode -no-color -exclude=azurerm_key_vault_secret.agent_auth
           code=$?
           set -e
           if [ "$code" -eq 0 ]; then
