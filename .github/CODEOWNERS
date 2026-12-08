@@ -1,0 +1,8 @@
+# Exigence E1 : toute modification du code, de l'infrastructure, des politiques ou de la CI
+# nécessite obligatoirement la revue d'au moins un développeur salarié Portelune.
+# Le prestataire ESN contribue via PR mais ne figure pas dans les approbateurs autorisés.
+/app/               @dachraouielyes-efrei @fadan23
+/infra/             @dachraouielyes-efrei @fadan23
+/policy/            @dachraouielyes-efrei @fadan23
+/docs/projet/       @dachraouielyes-efrei @fadan23
+/.github/           @dachraouielyes-efrei @fadan23

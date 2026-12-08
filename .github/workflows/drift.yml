@@ -1,0 +1,63 @@
+name: projet-drift
+
+on:
+  schedule:
+    - cron: "0 6 * * *" # Vérification quotidienne à 06h00 UTC (E5)
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  TF_IN_AUTOMATION: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  ARM_USE_OIDC: "true"
+  TF_VAR_resource_group_name: ${{ vars.AZURE_RESOURCE_GROUP }}
+
+jobs:
+  detect-drift:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+
+      - name: Connexion à Azure (OIDC)
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Init
+        run: >
+          terraform init
+          -backend-config="resource_group_name=${{ vars.TFSTATE_RESOURCE_GROUP }}"
+          -backend-config="storage_account_name=${{ vars.TFSTATE_STORAGE_ACCOUNT }}"
+          -backend-config="container_name=${{ vars.TFSTATE_CONTAINER }}"
+          -backend-config="key=portelune.tfstate"
+
+      - name: Détecter toute modification manuelle sur Azure (E5)
+        run: |
+          IMAGE="ghcr.io/${{ github.repository }}"
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE:latest" | awk '/^Digest:/ {print $2; exit}')
+          export TF_VAR_image="$IMAGE@$DIGEST"
+          set +e
+          terraform plan -detailed-exitcode -no-color
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then
+            echo "Aucune dérive détectée : l'infrastructure Azure est strictement conforme au code Git."
+          elif [ "$code" -eq 2 ]; then
+            echo "::error::DÉRIVE DÉTECTÉE (E5) : une modification manuelle a été effectuée sur Azure hors pipeline !"
+            exit 1
+          else
+            echo "::error::Erreur lors de l'exécution de terraform plan (code $code)."
+            exit "$code"
+          fi

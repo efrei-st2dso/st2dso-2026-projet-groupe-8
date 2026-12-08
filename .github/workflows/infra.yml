@@ -1,0 +1,116 @@
+name: projet-infra
+
+on:
+  push:
+    branches: [main]
+    paths: ["infra/**", "policy/**", ".github/workflows/infra.yml"]
+  pull_request:
+    paths: ["infra/**", "policy/**", ".github/workflows/infra.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  TF_IN_AUTOMATION: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  ARM_USE_OIDC: "true"
+  TF_VAR_resource_group_name: ${{ vars.AZURE_RESOURCE_GROUP }}
+  CHECKOV_VERSION: "3.4.14"
+  TRIVY_VERSION: "0.69.3"
+  TRIVY_SHA256: "1816b632dfe529869c740c0913e36bd1629cb7688bd5634f4a858c1d57c88b75"
+  CONFTEST_VERSION: "0.56.0"
+  CONFTEST_SHA256: "620f41640d63bbde1646a108ce2816ba54c980466ceebb7e754dda2d508e8cd5"
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Installer Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Vérifier l'image signée et résoudre son digest (E3)
+        run: |
+          IMAGE="ghcr.io/${{ github.repository }}"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "Mode PR : validation du plan IaC et des règles Rego avant publication sur main"
+            echo "TF_VAR_image=$IMAGE:pr-validation" >> "$GITHUB_ENV"
+          else
+            DIGEST=$(docker buildx imagetools inspect "$IMAGE:latest" | awk '/^Digest:/ {print $2; exit}')
+            [ -n "$DIGEST" ] || { echo "::error::Impossible de résoudre le digest de $IMAGE:latest"; exit 1; }
+            REF="$IMAGE@$DIGEST"
+            IDENTITY="https://github.com/${{ github.repository }}/.github/workflows/app.yml@refs/heads/main"
+            ISSUER="https://token.actions.githubusercontent.com"
+            cosign verify \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer "$ISSUER" \
+              "$REF"
+            cosign verify-attestation \
+              --type cyclonedx \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer "$ISSUER" \
+              "$REF"
+            echo "Image vérifiée : $REF"
+            echo "TF_VAR_image=$REF" >> "$GITHUB_ENV"
+          fi
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+
+      - name: Connexion à Azure (OIDC - E2)
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Init (state isolé portelune.tfstate)
+        run: >
+          terraform init
+          -backend-config="resource_group_name=${{ vars.TFSTATE_RESOURCE_GROUP }}"
+          -backend-config="storage_account_name=${{ vars.TFSTATE_STORAGE_ACCOUNT }}"
+          -backend-config="container_name=${{ vars.TFSTATE_CONTAINER }}"
+          -backend-config="key=portelune.tfstate"
+
+      - name: Plan
+        run: terraform plan -out=tfplan
+
+      - name: Scanner avec Checkov
+        run: |
+          pip install --quiet "checkov==${CHECKOV_VERSION}"
+          checkov -d . --framework terraform --soft-fail
+
+      - name: Scanner avec Trivy
+        run: |
+          curl -sSfLO "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | sha256sum -c -
+          sudo tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -C /usr/local/bin trivy
+          rm -f "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          trivy config --exit-code 0 .
+
+      - name: Exporter le plan en JSON
+        run: terraform show -json tfplan > plan.json
+
+      - name: Installer Conftest
+        run: |
+          curl -sSfLO "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          echo "${CONFTEST_SHA256}  conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" | sha256sum -c -
+          sudo tar -xzf "conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" -C /usr/local/bin conftest
+          rm -f "conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+
+      - name: Tester les règles Rego (E5)
+        run: conftest verify --policy ../policy
+
+      - name: Évaluer le plan avec Conftest (bloquant - E5)
+        run: conftest test plan.json --policy ../policy
+
+      - name: Apply sur main uniquement
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: terraform apply -auto-approve tfplan
