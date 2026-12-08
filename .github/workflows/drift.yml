@@ -51,7 +51,20 @@ jobs:
           DIGEST=$(docker buildx imagetools inspect "$IMAGE:latest" | awk '/^Digest:/ {print $2; exit}')
           export TF_VAR_image="$IMAGE@$DIGEST"
           set +e
-          terraform plan -detailed-exitcode -no-color -exclude=azurerm_key_vault_secret.agent_auth
+          terraform plan -detailed-exitcode -no-color \
+            -target=azurerm_user_assigned_identity.portelune \
+            -target=azurerm_storage_account.portelune \
+            -target=azurerm_storage_management_policy.retention_30j \
+            -target=azurerm_role_assignment.portelune_storage \
+            -target=azurerm_key_vault.portelune \
+            -target=azurerm_key_vault_access_policy.terraform_ci \
+            -target=azurerm_key_vault_access_policy.app_read \
+            -target=azurerm_container_app.portelune \
+            -target=azurerm_container_app_job.purge \
+            -target=azurerm_log_analytics_workspace.portelune \
+            -target=azurerm_monitor_diagnostic_setting.kv_audit \
+            -target=azurerm_monitor_action_group.secops \
+            -target=azurerm_monitor_metric_alert.brute_force_requests
           code=$?
           set -e
           if [ "$code" -eq 0 ]; then
