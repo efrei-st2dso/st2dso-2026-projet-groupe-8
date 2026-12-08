@@ -1,0 +1,123 @@
+name: projet-app
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/app.yml"]
+  pull_request:
+    paths: ["app/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  GITLEAKS_VERSION: "8.24.2"
+  GITLEAKS_SHA256: "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
+  TRIVY_VERSION: "0.69.3"
+  TRIVY_SHA256: "1816b632dfe529869c740c0913e36bd1629cb7688bd5634f4a858c1d57c88b75"
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Construire l'image Portelune
+        run: docker build -t "$IMAGE:$GITHUB_SHA" app
+
+      - name: Exécuter les tests unitaires et de sécurité (pytest)
+        run: |
+          docker run --rm \
+            -v "$PWD/app/tests:/app/tests:ro" \
+            "$IMAGE:$GITHUB_SHA" \
+            python -m pytest -o cache_dir=/tmp/pytest_cache -v /app/tests
+
+      - name: Vérifier le conteneur (non-root et /health)
+        run: |
+          uid=$(docker run --rm "$IMAGE:$GITHUB_SHA" id -u)
+          echo "Utilisateur du conteneur : uid $uid"
+          [ "$uid" != "0" ] || { echo "::error::Le conteneur tourne en root"; exit 1; }
+          docker run -d --name portelune-api -p 8000:8000 "$IMAGE:$GITHUB_SHA"
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/health || true)
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          echo "GET /health : HTTP $code"
+          [ "$code" = "200" ] || { docker logs portelune-api; echo "::error::/health ne répond pas 200"; exit 1; }
+          docker rm -f portelune-api
+
+      - name: Rechercher les secrets avec Gitleaks
+        run: |
+          curl -sSfLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | sha256sum -c -
+          tar -xzf "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" gitleaks
+          rm -f "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          ./gitleaks detect --source . --verbose
+
+      - name: Scanner l'image avec Trivy
+        if: always()
+        run: |
+          curl -sSfLO "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | sha256sum -c -
+          tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
+          rm -f "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          ./trivy image --severity CRITICAL,HIGH --ignore-unfixed "$IMAGE:$GITHUB_SHA"
+          ./trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE:$GITHUB_SHA"
+
+      - name: Produire le SBOM (CycloneDX)
+        run: ./trivy image --format cyclonedx --output sbom.cdx.json "$IMAGE:$GITHUB_SHA"
+
+      - name: Conserver le SBOM en artefact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+
+      - name: Publier l'image Portelune sur GHCR
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:latest"
+          for tag in "$GITHUB_SHA" latest; do
+            for essai in 1 2 3; do
+              docker push "$IMAGE:$tag" && break
+              [ "$essai" = 3 ] && exit 1
+              echo "Envoi refusé, nouvel essai dans 15 s"; sleep 15
+            done
+          done
+
+      - name: Installer Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Signer l'image et attester le SBOM
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA")
+          echo "REF=$REF" >> "$GITHUB_ENV"
+          cosign sign --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "$REF"
+
+      - name: Vérifier la signature et l'attestation
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          IDENTITY="https://github.com/${{ github.repository }}/.github/workflows/app.yml@refs/heads/main"
+          ISSUER="https://token.actions.githubusercontent.com"
+          cosign verify \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer "$ISSUER" \
+            "$REF"
+          cosign verify-attestation \
+            --type cyclonedx \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer "$ISSUER" \
+            "$REF"
+          echo "Identité vérifiée : $IDENTITY"
