@@ -1,23 +1,22 @@
 variable "resource_group_name" {
-  description = "Resource group du groupe, créé par le formateur"
+  description = "Resource group dédié au projet (rg-st2dso-projet-groupe-8)"
+  type        = string
+}
+
+variable "location" {
+  description = "Région Azure du projet (francecentral)"
+  type        = string
+  default     = "francecentral"
+}
+
+variable "container_app_environment_id" {
+  description = "Identifiant complet de l'environnement Container Apps partagé"
   type        = string
 }
 
 variable "image" {
   description = "Image signée de Portelune (digest @sha256:...)"
   type        = string
-}
-
-variable "container_app_environment_name" {
-  description = "Environnement Container Apps partagé"
-  type        = string
-  default     = "cae-st2dso-partage"
-}
-
-variable "container_app_environment_resource_group" {
-  description = "Resource group de l'environnement partagé"
-  type        = string
-  default     = "rg-st2dso-partage"
 }
 
 variable "security_alert_email" {

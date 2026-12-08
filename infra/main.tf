@@ -4,15 +4,6 @@ data "azurerm_resource_group" "rg" {
 
 data "azurerm_client_config" "current" {}
 
-data "azurerm_container_app_environment" "env" {
-  name                = var.container_app_environment_name
-  resource_group_name = var.container_app_environment_resource_group
-}
-
-locals {
-  groupe = trimprefix(var.resource_group_name, "rg-st2dso-")
-}
-
 resource "random_string" "suffix" {
   length  = 6
   upper   = false
@@ -22,8 +13,8 @@ resource "random_string" "suffix" {
 # --- 1. Identité managée dédiée (zéro secret connu des développeurs - E2) ---
 
 resource "azurerm_user_assigned_identity" "portelune" {
-  name                = "id-portelune-${local.groupe}"
-  location            = data.azurerm_resource_group.rg.location
+  name                = "projet-g8-id-portelune"
+  location            = var.location
   resource_group_name = data.azurerm_resource_group.rg.name
 }
 
@@ -32,7 +23,7 @@ resource "azurerm_user_assigned_identity" "portelune" {
 resource "azurerm_storage_account" "portelune" {
   name                            = "stportelune${random_string.suffix.result}"
   resource_group_name             = data.azurerm_resource_group.rg.name
-  location                        = data.azurerm_resource_group.rg.location
+  location                        = var.location
   account_tier                    = "Standard"
   account_replication_type        = "LRS"
   min_tls_version                 = "TLS1_2"
@@ -79,7 +70,7 @@ resource "random_password" "agent_auth_secret" {
 
 resource "azurerm_key_vault" "portelune" {
   name                       = "kv-portelune-${random_string.suffix.result}"
-  location                   = data.azurerm_resource_group.rg.location
+  location                   = var.location
   resource_group_name        = data.azurerm_resource_group.rg.name
   tenant_id                  = data.azurerm_client_config.current.tenant_id
   sku_name                   = "standard"
@@ -111,11 +102,11 @@ resource "azurerm_key_vault_secret" "agent_auth" {
   depends_on = [azurerm_key_vault_access_policy.terraform_ci]
 }
 
-# --- 4. API Coffre Portelune et Job quotidien de purge (Container Apps) ---
+# --- 4. API Coffre Portelune et Job quotidien de purge (préfixe projet-g8-) ---
 
 resource "azurerm_container_app" "portelune" {
-  name                         = "ca-portelune-${local.groupe}"
-  container_app_environment_id = data.azurerm_container_app_environment.env.id
+  name                         = "projet-g8-portelune-api"
+  container_app_environment_id = var.container_app_environment_id
   resource_group_name          = data.azurerm_resource_group.rg.name
   revision_mode                = "Single"
 
@@ -180,10 +171,10 @@ resource "azurerm_container_app" "portelune" {
 }
 
 resource "azurerm_container_app_job" "purge" {
-  name                         = "caj-portelune-purge-${local.groupe}"
-  location                     = data.azurerm_container_app_environment.env.location
+  name                         = "projet-g8-portelune-purge"
+  location                     = var.location
   resource_group_name          = data.azurerm_resource_group.rg.name
-  container_app_environment_id = data.azurerm_container_app_environment.env.id
+  container_app_environment_id = var.container_app_environment_id
   replica_timeout_in_seconds   = 300
 
   identity {
@@ -228,8 +219,8 @@ resource "azurerm_container_app_job" "purge" {
 # --- 5. Supervision, Journalisation et Alerte Sécurité (E6) ---
 
 resource "azurerm_log_analytics_workspace" "portelune" {
-  name                = "law-portelune-${local.groupe}"
-  location            = data.azurerm_resource_group.rg.location
+  name                = "projet-g8-law-portelune"
+  location            = var.location
   resource_group_name = data.azurerm_resource_group.rg.name
   sku                 = "PerGB2018"
   retention_in_days   = 30
