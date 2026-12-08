@@ -72,16 +72,16 @@ jobs:
 
           # Contrôle complémentaire en lecture seule (ARM) sur Storage, Container App et Alerte Monitor
           RG="${{ vars.AZURE_RESOURCE_GROUP }}"
-          SA_STATE=$(az storage account list -g "$RG" --query "[0].[enableHttpsTrafficOnly,allowBlobPublicAccess,minimumTlsVersion]" -o tsv)
+          SA_STATE=$(az storage account list -g "$RG" --query "[0].[enableHttpsTrafficOnly,allowBlobPublicAccess,minimumTlsVersion]" -o tsv | tr '\n' ' ')
           echo "Storage Account (HTTPS / PublicBlob / TLS) : $SA_STATE"
-          echo "$SA_STATE" | grep -q $'true\tfalse\tTLS1_2' || { echo "::error::DÉRIVE Storage Account détectée !"; exit 1; }
+          echo "$SA_STATE" | grep -q "true false TLS1_2" || { echo "::error::DÉRIVE Storage Account détectée !"; exit 1; }
 
-          APP_STATE=$(az containerapp show -n projet-g8-portelune-api -g "$RG" --query "[properties.template.containers[0].image,properties.configuration.ingress.allowInsecure]" -o tsv)
+          APP_STATE=$(az containerapp show -n projet-g8-portelune-api -g "$RG" --query "[properties.template.containers[0].image,properties.configuration.ingress.allowInsecure]" -o tsv | tr '\n' ' ')
           echo "Container App (Image / InsecureHTTP) : $APP_STATE"
           echo "$APP_STATE" | grep -q "${TF_VAR_image}" || { echo "::error::DÉRIVE Image Container App détectée !"; exit 1; }
-          echo "$APP_STATE" | grep -q $'\tfalse$' || { echo "::error::DÉRIVE HTTP non sécurisé détectée !"; exit 1; }
+          echo "$APP_STATE" | grep -q " false" || { echo "::error::DÉRIVE HTTP non sécurisé détectée !"; exit 1; }
 
-          ALERT_ENABLED=$(az monitor metrics alert show -n alerte-pic-requetes-portelune -g "$RG" --query "enabled" -o tsv)
+          ALERT_ENABLED=$(az monitor metrics alert show -n alerte-pic-requetes-portelune -g "$RG" --query "enabled" -o tsv | tr -d '\r\n')
           echo "Alerte Azure Monitor activée : $ALERT_ENABLED"
           [ "$ALERT_ENABLED" = "true" ] || { echo "::error::DÉRIVE Alerte Azure Monitor désactivée !"; exit 1; }
 
